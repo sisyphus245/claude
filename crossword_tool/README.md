@@ -50,3 +50,17 @@ python test_crossword_extract.py
 The tests build a synthetic phone-style photo (skewed, blurred, noisy, with a dark
 background and a clue bar around the grid) and check the 13×13 black-square pattern and
 all 25 numbers come back exactly.
+
+## On a phone
+
+`crossword_phone.html` is a single page that does everything on the device: pick or take a
+photo, tap the four grid corners, check the detected black squares, then edit. No photo
+leaves the phone and no internet connection is needed.
+
+To rebuild it after editing `phone_template.html` or `crossword_template.html`:
+
+```
+python build_phone.py
+```
+
+Open `crossword_phone.html` on the phone (copy it over, or host it anywhere).

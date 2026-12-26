@@ -6,6 +6,7 @@
 <title>Editable crossword</title>
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 16px; background: #f5f5f2; color: #111; }
+  .hidden { display: none !important; }
   h1 { font-size: 1.15rem; margin: 0 0 12px; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
   button { font: inherit; font-size: 14px; padding: 7px 12px; border: 1px solid #333; border-radius: 6px; background: #fff; cursor: pointer; }
@@ -27,11 +28,8 @@
   .clue b { min-width: 2.2em; text-align: right; font-size: 14px; cursor: pointer; }
   .clue input { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 5px 7px; border: 1px solid #bbb; border-radius: 4px; }
   .hint { font-size: 13px; color: #555; line-height: 1.5; max-width: 60ch; }
-  @media print {
-    body { background: #fff; padding: 0; }
-    .toolbar, .clues, .hint { display: none; }
-    #board { width: 6.5in; }
-  }
+  #exportBox { margin: 16px 0; max-width: 560px; }
+  #exportText { width: 100%; height: 160px; font: 12px ui-monospace, monospace; }
 </style>
 </head>
 <body>
@@ -39,8 +37,7 @@
 <div class="toolbar">
   <button id="layoutBtn" type="button">Edit layout: off</button>
   <button id="clearBtn" type="button">Clear letters</button>
-  <button id="saveBtn" type="button">Download JSON</button>
-  <button type="button" onclick="window.print()">Print</button>
+  <button id="exportBtn" type="button">Show JSON</button>
 </div>
 <div class="layout">
   <div id="board"></div>
@@ -49,29 +46,32 @@
     <h2>Down</h2><div id="down"></div>
   </div>
 </div>
-<p class="hint">Click a square and type. Click it again, or press Space, to switch between Across and Down.
-Arrow keys move. Turn on "Edit layout" to click squares into black or white; numbers update automatically.
-Type clues in the lists. Download JSON to save the letters, layout and clues.</p>
+<p class="hint">Tap a square and type. Tap it again, or press Space, to switch between Across and Down.
+Arrow keys move. Turn on "Edit layout" to tap squares into black or white; numbers update automatically.
+Type clues in the lists. "Show JSON" gives the puzzle as text you can copy and keep.</p>
+<div id="exportBox" class="hidden">
+  <textarea id="exportText" readonly></textarea>
+  <button id="copyBtn" type="button">Copy JSON</button>
+</div>
 
 <script>
-const PUZZLE = /*PUZZLE_JSON*/null;
+// Desktop page: the puzzle is filled in by crossword_extract.py. Phone page: this stays null
+// and the phone page calls loadPuzzle() itself.
+window.PUZZLE_DATA = /*PUZZLE_JSON*/null;
 
-const R = PUZZLE.rows, C = PUZZLE.cols;
 const DIRS = { across: [0, 1], down: [1, 0] };
-const black = PUZZLE.grid.map(row => [...row].map(ch => ch === '#'));
-const letters = Array.from({ length: R }, () => Array(C).fill(''));
-const clues = { across: {}, down: {} };   // keyed by "row,col" of the word's first square
-for (const w of PUZZLE.words || []) {
-  if (w.clue) clues[w.direction][`${w.row},${w.col}`] = w.clue;
-}
+const other = d => (d === 'across' ? 'down' : 'across');
+const ARROWS = {
+  ArrowRight: [0, 1, 'across'], ArrowLeft: [0, -1, 'across'],
+  ArrowDown: [1, 0, 'down'], ArrowUp: [-1, 0, 'down'],
+};
 
-let layoutMode = false;
-let sel = { r: 0, c: 0, dir: 'across' };
-let numbering = null;
+// Editor state, set by loadPuzzle().
+let R = 0, C = 0, black = null, letters = null, clues = null;
+let layoutMode = false, sel = { r: 0, c: 0, dir: 'across' }, numbering = null;
 
 const inside = (r, c) => r >= 0 && r < R && c >= 0 && c < C;
 const isBlack = (r, c) => !inside(r, c) || black[r][c];
-const other = d => (d === 'across' ? 'down' : 'across');
 
 function runFrom(r, c, dr, dc) {
   let k = 0;
@@ -185,6 +185,29 @@ function renderClues() {
   }
 }
 
+function setLayoutButton() {
+  const b = document.getElementById('layoutBtn');
+  b.textContent = 'Edit layout: ' + (layoutMode ? 'on' : 'off');
+  b.classList.toggle('on', layoutMode);
+}
+
+// Load a puzzle: { rows, cols, grid: ['..#..', ...], words?: [{row, col, direction, clue}] }.
+function loadPuzzle(PUZZLE) {
+  R = PUZZLE.rows;
+  C = PUZZLE.cols;
+  black = PUZZLE.grid.map(row => [...row].map(ch => ch === '#'));
+  letters = Array.from({ length: R }, () => Array(C).fill(''));
+  clues = { across: {}, down: {} };   // keyed by "row,col" of the word's first square
+  for (const w of PUZZLE.words || []) {
+    if (w.clue) clues[w.direction][`${w.row},${w.col}`] = w.clue;
+  }
+  layoutMode = false;
+  sel = { r: 0, c: 0, dir: 'across' };
+  setLayoutButton();
+  document.getElementById('exportBox').classList.add('hidden');
+  render();
+}
+
 function onCellClick(r, c) {
   if (layoutMode) {
     black[r][c] = !black[r][c];
@@ -209,13 +232,8 @@ function advance(step) {
   if (!isBlack(nr, nc)) { sel.r = nr; sel.c = nc; }
 }
 
-const ARROWS = {
-  ArrowRight: [0, 1, 'across'], ArrowLeft: [0, -1, 'across'],
-  ArrowDown: [1, 0, 'down'], ArrowUp: [-1, 0, 'down'],
-};
-
 document.addEventListener('keydown', e => {
-  if (layoutMode || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!black || layoutMode || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target instanceof HTMLInputElement) return;
   const { r, c } = sel;
   const [dr, dc] = DIRS[sel.dir];
@@ -247,20 +265,32 @@ document.addEventListener('keydown', e => {
   render();
 });
 
-document.getElementById('layoutBtn').addEventListener('click', e => {
+document.getElementById('layoutBtn').addEventListener('click', () => {
+  if (!black) return;
   layoutMode = !layoutMode;
-  e.currentTarget.textContent = 'Edit layout: ' + (layoutMode ? 'on' : 'off');
-  e.currentTarget.classList.toggle('on', layoutMode);
+  setLayoutButton();
   render();
 });
 
+// No confirm() here: sandboxed viewers block it. The first tap arms the button; the second clears.
+let clearArmedAt = 0;
 document.getElementById('clearBtn').addEventListener('click', () => {
-  if (!confirm('Clear all letters?')) return;
-  letters.forEach(row => row.fill(''));
-  render();
+  if (!black) return;
+  const b = document.getElementById('clearBtn');
+  if (clearArmedAt && Date.now() - clearArmedAt < 3000) {
+    letters.forEach(row => row.fill(''));
+    clearArmedAt = 0;
+    b.textContent = 'Clear letters';
+    render();
+  } else {
+    clearArmedAt = Date.now();
+    b.textContent = 'Tap again to clear';
+    setTimeout(() => { if (clearArmedAt) { clearArmedAt = 0; b.textContent = 'Clear letters'; } }, 3000);
+  }
 });
 
-document.getElementById('saveBtn').addEventListener('click', () => {
+document.getElementById('exportBtn').addEventListener('click', () => {
+  if (!black) return;
   const words = [];
   for (const dir of ['across', 'down']) {
     for (const w of numbering.words[dir]) {
@@ -277,11 +307,21 @@ document.getElementById('saveBtn').addEventListener('click', () => {
     answers: black.map((row, r) => row.map((b, c) => (b ? '#' : (letters[r][c] || '.'))).join('')),
     words,
   };
-  const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
-  Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'crossword.json' }).click();
+  const box = document.getElementById('exportBox');
+  document.getElementById('exportText').value = JSON.stringify(out, null, 2);
+  box.classList.remove('hidden');
 });
 
-render();
+document.getElementById('copyBtn').addEventListener('click', () => {
+  const area = document.getElementById('exportText');
+  area.select();
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(area.value).catch(() => {});
+  }
+  document.execCommand && document.execCommand('copy');
+});
+
+if (window.PUZZLE_DATA) loadPuzzle(window.PUZZLE_DATA);
 </script>
 </body>
 </html>

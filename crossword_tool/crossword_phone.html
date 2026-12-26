@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crossword photo to editable</title>
+<meta name="claude:search" content="Turns a photo of an empty crossword into an editable puzzle on your phone. Tap the four grid corners, check the black squares, then type letters and clues. Works offline; the photo stays on the device. Also called crossword scanner or crossword photo editor.">
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #f5f5f2; color: #111; }
+  .screen { padding: 16px; max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 1.25rem; margin: 6px 0 10px; }
+  p { line-height: 1.45; margin: 8px 0; }
+  .hint { font-size: 16px; color: #333; min-height: 3em; }
+  button { font: inherit; font-size: 17px; padding: 13px 16px; border-radius: 10px; border: 1px solid #222;
+           background: #fff; width: 100%; margin: 6px 0; cursor: pointer; }
+  button.primary { background: #111; color: #fff; }
+  button:disabled { opacity: 0.4; }
+  .row { display: flex; gap: 8px; }
+  .row button { flex: 1; }
+  input[type=file] { width: 100%; font-size: 16px; margin: 10px 0; }
+  canvas { width: 100%; height: auto; display: block; border-radius: 8px; background: #ddd; touch-action: manipulation; }
+  label { font-size: 16px; display: inline-flex; align-items: center; gap: 8px; margin: 6px 12px 6px 0; }
+  input[type=number] { width: 80px; font-size: 17px; padding: 8px; }
+  #back { position: fixed; left: 12px; bottom: 12px; z-index: 2; width: auto; padding: 10px 14px; font-size: 15px;
+          box-shadow: 0 2px 8px rgba(0,0,0,0.25); }
+  .hidden { display: none !important; }
+  /* The editor's own styles are copied in here by build_phone.py (below). */
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 16px; background: #f5f5f2; color: #111; }
+  .hidden { display: none !important; }
+  h1 { font-size: 1.15rem; margin: 0 0 12px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  button { font: inherit; font-size: 14px; padding: 7px 12px; border: 1px solid #333; border-radius: 6px; background: #fff; cursor: pointer; }
+  button.on { background: #111; color: #fff; }
+  .layout { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+  #board { display: grid; gap: 1px; background: #111; border: 3px solid #111; width: min(92vw, 560px); }
+  #board.layout .cell:not(.black) { cursor: crosshair; }
+  .cell { position: relative; aspect-ratio: 1 / 1; background: #fff; display: flex; align-items: center; justify-content: center;
+          font-size: clamp(14px, 3.4vw, 26px); font-weight: 600; cursor: pointer; user-select: none; }
+  .cell.black { background: #111; cursor: default; }
+  .cell.inword { background: #dbe8ff; }
+  .cell.sel { background: #ffd54a; }
+  .cell .num { position: absolute; top: 2px; left: 4px; font-size: 0.42em; font-weight: 700; }
+  .clues { flex: 1 1 260px; max-width: 420px; }
+  .clues h2 { font-size: 1rem; margin: 0 0 6px; }
+  .clues h2:not(:first-child) { margin-top: 16px; }
+  .clue { display: flex; gap: 6px; align-items: center; padding: 3px 4px; border-radius: 4px; }
+  .clue.active { background: #fff1b8; }
+  .clue b { min-width: 2.2em; text-align: right; font-size: 14px; cursor: pointer; }
+  .clue input { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 5px 7px; border: 1px solid #bbb; border-radius: 4px; }
+  .hint { font-size: 13px; color: #555; line-height: 1.5; max-width: 60ch; }
+  #exportBox { margin: 16px 0; max-width: 560px; }
+  #exportText { width: 100%; height: 160px; font: 12px ui-monospace, monospace; }
+  #s-editor { padding: 16px; max-width: 640px; margin: 0 auto; }
+  #s-editor .toolbar button { width: auto; margin: 0; padding: 7px 12px; font-size: 14px; }
+  #s-editor #board { width: 100%; }
+</style>
+</head>
+<body>
+
+<div id="s-photo" class="screen">
+  <h1>Crossword photo to editable</h1>
+  <p>Take a photo of the empty grid, or choose one. Everything is done on this phone; the photo is not uploaded.</p>
+  <input type="file" id="file" accept="image/*">
+</div>
+
+<div id="s-corners" class="screen hidden">
+  <h1>Mark the grid corners</h1>
+  <p class="hint" id="cornerHint"></p>
+  <canvas id="photo"></canvas>
+  <div class="row">
+    <button id="undo">Undo</button>
+    <button id="reset">Reset</button>
+  </div>
+  <button id="toCheck" class="primary" disabled>Check grid</button>
+  <button id="backToPhoto">Different photo</button>
+</div>
+
+<div id="s-check" class="screen hidden">
+  <h1>Check the grid</h1>
+  <p class="hint" id="checkHint"></p>
+  <canvas id="preview"></canvas>
+  <p>
+    <label>Rows <input type="number" id="rowsIn" min="3" max="30"></label>
+    <label>Columns <input type="number" id="colsIn" min="3" max="30"></label>
+  </p>
+  <button id="apply">Apply sizes</button>
+  <button id="openEditor" class="primary">Open editor</button>
+  <button id="backToCorners">Re-mark corners</button>
+</div>
+
+<div id="s-editor" class="hidden">
+  <h1>Editable crossword</h1>
+<div class="toolbar">
+  <button id="layoutBtn" type="button">Edit layout: off</button>
+  <button id="clearBtn" type="button">Clear letters</button>
+  <button id="exportBtn" type="button">Show JSON</button>
+</div>
+<div class="layout">
+  <div id="board"></div>
+  <div class="clues">
+    <h2>Across</h2><div id="across"></div>
+    <h2>Down</h2><div id="down"></div>
+  </div>
+</div>
+<p class="hint">Tap a square and type. Tap it again, or press Space, to switch between Across and Down.
+Arrow keys move. Turn on "Edit layout" to tap squares into black or white; numbers update automatically.
+Type clues in the lists. "Show JSON" gives the puzzle as text you can copy and keep.</p>
+<div id="exportBox" class="hidden">
+  <textarea id="exportText" readonly></textarea>
+  <button id="copyBtn" type="button">Copy JSON</button>
+</div>
+
+<script>
+// Desktop page: the puzzle is filled in by crossword_extract.py. Phone page: this stays null
+// and the phone page calls loadPuzzle() itself.
+window.PUZZLE_DATA = /*PUZZLE_JSON*/null;
+
+const DIRS = { across: [0, 1], down: [1, 0] };
+const other = d => (d === 'across' ? 'down' : 'across');
+const ARROWS = {
+  ArrowRight: [0, 1, 'across'], ArrowLeft: [0, -1, 'across'],
+  ArrowDown: [1, 0, 'down'], ArrowUp: [-1, 0, 'down'],
+};
+
+// Editor state, set by loadPuzzle().
+let R = 0, C = 0, black = null, letters = null, clues = null;
+let layoutMode = false, sel = { r: 0, c: 0, dir: 'across' }, numbering = null;
+
+const inside = (r, c) => r >= 0 && r < R && c >= 0 && c < C;
+const isBlack = (r, c) => !inside(r, c) || black[r][c];
+
+function runFrom(r, c, dr, dc) {
+  let k = 0;
+  while (!isBlack(r + k * dr, c + k * dc)) k++;
+  return k;
+}
+
+function wordStart(r, c, dir) {
+  const [dr, dc] = DIRS[dir];
+  while (!isBlack(r - dr, c - dc)) { r -= dr; c -= dc; }
+  return [r, c];
+}
+
+function wordCells(r, c, dir) {
+  const [dr, dc] = DIRS[dir];
+  const [sr, sc] = wordStart(r, c, dir);
+  const cells = [];
+  for (let k = 0; !isBlack(sr + k * dr, sc + k * dc); k++) cells.push([sr + k * dr, sc + k * dc]);
+  return cells;
+}
+
+function computeNumbering() {
+  const nums = Array.from({ length: R }, () => Array(C).fill(0));
+  const words = { across: [], down: [] };
+  let n = 0;
+  for (let r = 0; r < R; r++) {
+    for (let c = 0; c < C; c++) {
+      if (black[r][c]) continue;
+      const startsAcross = isBlack(r, c - 1) && !isBlack(r, c + 1);
+      const startsDown = isBlack(r - 1, c) && !isBlack(r + 1, c);
+      if (!startsAcross && !startsDown) continue;
+      n++;
+      nums[r][c] = n;
+      if (startsAcross) words.across.push({ num: n, r, c, len: runFrom(r, c, 0, 1) });
+      if (startsDown) words.down.push({ num: n, r, c, len: runFrom(r, c, 1, 0) });
+    }
+  }
+  return { nums, words };
+}
+
+function ensureSelection() {
+  if (!isBlack(sel.r, sel.c)) return;
+  search: for (let r = 0; r < R; r++) {
+    for (let c = 0; c < C; c++) {
+      if (!black[r][c]) { sel.r = r; sel.c = c; break search; }
+    }
+  }
+}
+
+function render() {
+  numbering = computeNumbering();
+  ensureSelection();
+  renderBoard();
+  renderClues();
+}
+
+function renderBoard() {
+  const board = document.getElementById('board');
+  board.classList.toggle('layout', layoutMode);
+  board.style.gridTemplateColumns = `repeat(${C}, 1fr)`;
+  const inWord = new Set(layoutMode ? [] : wordCells(sel.r, sel.c, sel.dir).map(([r, c]) => r * C + c));
+  board.textContent = '';
+  for (let r = 0; r < R; r++) {
+    for (let c = 0; c < C; c++) {
+      const cell = document.createElement('div');
+      cell.className = 'cell';
+      if (black[r][c]) {
+        cell.classList.add('black');
+      } else {
+        if (!layoutMode && r === sel.r && c === sel.c) cell.classList.add('sel');
+        else if (inWord.has(r * C + c)) cell.classList.add('inword');
+        const n = numbering.nums[r][c];
+        if (n) {
+          const num = document.createElement('span');
+          num.className = 'num';
+          num.textContent = n;
+          cell.appendChild(num);
+        }
+        cell.appendChild(document.createTextNode(letters[r][c]));
+      }
+      cell.addEventListener('click', () => onCellClick(r, c));
+      board.appendChild(cell);
+    }
+  }
+}
+
+function renderClues() {
+  const [ar, ac] = wordStart(sel.r, sel.c, sel.dir);
+  for (const dir of ['across', 'down']) {
+    const box = document.getElementById(dir);
+    box.textContent = '';
+    for (const w of numbering.words[dir]) {
+      const key = `${w.r},${w.c}`;
+      const row = document.createElement('div');
+      row.className = 'clue' + (dir === sel.dir && w.r === ar && w.c === ac ? ' active' : '');
+
+      const num = document.createElement('b');
+      num.textContent = w.num + '.';
+      num.title = 'Show this word on the grid';
+      num.addEventListener('click', () => { sel = { r: w.r, c: w.c, dir }; render(); });
+
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.placeholder = `${w.len} letters`;
+      input.value = clues[dir][key] || '';
+      input.addEventListener('input', () => { clues[dir][key] = input.value; });
+
+      row.append(num, input);
+      box.appendChild(row);
+    }
+  }
+}
+
+function setLayoutButton() {
+  const b = document.getElementById('layoutBtn');
+  b.textContent = 'Edit layout: ' + (layoutMode ? 'on' : 'off');
+  b.classList.toggle('on', layoutMode);
+}
+
+// Load a puzzle: { rows, cols, grid: ['..#..', ...], words?: [{row, col, direction, clue}] }.
+function loadPuzzle(PUZZLE) {
+  R = PUZZLE.rows;
+  C = PUZZLE.cols;
+  black = PUZZLE.grid.map(row => [...row].map(ch => ch === '#'));
+  letters = Array.from({ length: R }, () => Array(C).fill(''));
+  clues = { across: {}, down: {} };   // keyed by "row,col" of the word's first square
+  for (const w of PUZZLE.words || []) {
+    if (w.clue) clues[w.direction][`${w.row},${w.col}`] = w.clue;
+  }
+  layoutMode = false;
+  sel = { r: 0, c: 0, dir: 'across' };
+  setLayoutButton();
+  document.getElementById('exportBox').classList.add('hidden');
+  render();
+}
+
+function onCellClick(r, c) {
+  if (layoutMode) {
+    black[r][c] = !black[r][c];
+    if (black[r][c]) letters[r][c] = '';
+    render();
+    return;
+  }
+  if (black[r][c]) return;
+  if (sel.r === r && sel.c === c) {
+    sel.dir = other(sel.dir);
+  } else {
+    sel.r = r;
+    sel.c = c;
+  }
+  if (wordCells(sel.r, sel.c, sel.dir).length < 2) sel.dir = other(sel.dir);
+  render();
+}
+
+function advance(step) {
+  const [dr, dc] = DIRS[sel.dir];
+  const nr = sel.r + step * dr, nc = sel.c + step * dc;
+  if (!isBlack(nr, nc)) { sel.r = nr; sel.c = nc; }
+}
+
+document.addEventListener('keydown', e => {
+  if (!black || layoutMode || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target instanceof HTMLInputElement) return;
+  const { r, c } = sel;
+  const [dr, dc] = DIRS[sel.dir];
+
+  if (/^[a-zA-Z]$/.test(e.key)) {
+    letters[r][c] = e.key.toUpperCase();
+    advance(1);
+  } else if (e.key === 'Backspace' || e.key === 'Delete') {
+    if (letters[r][c]) {
+      letters[r][c] = '';
+    } else if (!isBlack(r - dr, c - dc)) {
+      sel.r = r - dr;
+      sel.c = c - dc;
+      letters[sel.r][sel.c] = '';
+    }
+  } else if (e.key === ' ') {
+    sel.dir = other(sel.dir);
+    if (wordCells(sel.r, sel.c, sel.dir).length < 2) sel.dir = other(sel.dir);
+  } else if (ARROWS[e.key]) {
+    const [adr, adc, dir] = ARROWS[e.key];
+    sel.dir = dir;
+    let nr = r + adr, nc = c + adc;
+    while (inside(nr, nc) && black[nr][nc]) { nr += adr; nc += adc; }
+    if (inside(nr, nc)) { sel.r = nr; sel.c = nc; }
+  } else {
+    return;
+  }
+  e.preventDefault();
+  render();
+});
+
+document.getElementById('layoutBtn').addEventListener('click', () => {
+  if (!black) return;
+  layoutMode = !layoutMode;
+  setLayoutButton();
+  render();
+});
+
+// No confirm() here: sandboxed viewers block it. The first tap arms the button; the second clears.
+let clearArmedAt = 0;
+document.getElementById('clearBtn').addEventListener('click', () => {
+  if (!black) return;
+  const b = document.getElementById('clearBtn');
+  if (clearArmedAt && Date.now() - clearArmedAt < 3000) {
+    letters.forEach(row => row.fill(''));
+    clearArmedAt = 0;
+    b.textContent = 'Clear letters';
+    render();
+  } else {
+    clearArmedAt = Date.now();
+    b.textContent = 'Tap again to clear';
+    setTimeout(() => { if (clearArmedAt) { clearArmedAt = 0; b.textContent = 'Clear letters'; } }, 3000);
+  }
+});
+
+document.getElementById('exportBtn').addEventListener('click', () => {
+  if (!black) return;
+  const words = [];
+  for (const dir of ['across', 'down']) {
+    for (const w of numbering.words[dir]) {
+      words.push({
+        number: w.num, direction: dir, row: w.r, col: w.c, length: w.len,
+        clue: clues[dir][`${w.r},${w.c}`] || '',
+      });
+    }
+  }
+  const out = {
+    rows: R,
+    cols: C,
+    grid: black.map(row => row.map(b => (b ? '#' : '.')).join('')),
+    answers: black.map((row, r) => row.map((b, c) => (b ? '#' : (letters[r][c] || '.'))).join('')),
+    words,
+  };
+  const box = document.getElementById('exportBox');
+  document.getElementById('exportText').value = JSON.stringify(out, null, 2);
+  box.classList.remove('hidden');
+});
+
+document.getElementById('copyBtn').addEventListener('click', () => {
+  const area = document.getElementById('exportText');
+  area.select();
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(area.value).catch(() => {});
+  }
+  document.execCommand && document.execCommand('copy');
+});
+
+if (window.PUZZLE_DATA) loadPuzzle(window.PUZZLE_DATA);
+</script>
+</div>
+<button id="back" class="hidden">Back to check</button>
+
+<script>
+const CORNER_NAMES = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
+const MAX_SOURCE = 2000;   // longest side of the photo used for processing
+const FLAT_SIDE = 800;     // short side of the straightened grid
+
+const $ = id => document.getElementById(id);
+let base = null;           // offscreen canvas with the photo at processing size
+let pts = [];              // tapped corners in photo pixels
+let state = null;          // result of processing: flat image, line profiles, grid
+
+function show(id) {
+  for (const s of ['s-photo', 's-corners', 's-check', 's-editor']) $(s).classList.toggle('hidden', s !== id);
+  $('back').classList.add('hidden');
+}
+
+/* ---------- step 1: photo ---------- */
+
+$('file').addEventListener('change', e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const im = new Image();
+  im.onload = () => {
+    const s = Math.min(1, MAX_SOURCE / Math.max(im.width, im.height));
+    base = document.createElement('canvas');
+    base.width = Math.round(im.width * s);
+    base.height = Math.round(im.height * s);
+    base.getContext('2d').drawImage(im, 0, 0, base.width, base.height);
+    pts = [];
+    show('s-corners');
+    drawCorners();
+  };
+  im.src = URL.createObjectURL(f);
+});
+
+/* ---------- step 2: corners ---------- */
+
+function drawCorners() {
+  const c = $('photo');
+  c.width = base.width;
+  c.height = base.height;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(base, 0, 0);
+  const r = Math.max(8, c.width / 45);
+  ctx.lineWidth = Math.max(2, c.width / 400);
+  ctx.strokeStyle = '#ff3b30';
+  ctx.beginPath();
+  pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  if (pts.length === 4) ctx.closePath();
+  ctx.stroke();
+  pts.forEach((p, i) => {
+    ctx.fillStyle = '#ff3b30';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold ${Math.round(r * 1.3)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(i + 1), p.x, p.y);
+  });
+  $('cornerHint').textContent = pts.length < 4
+    ? `Tap corner ${pts.length + 1} of 4: the ${CORNER_NAMES[pts.length]} corner of the grid.`
+    : 'All four corners marked. Tap "Check grid", or undo / reset to change them.';
+  $('toCheck').disabled = pts.length !== 4;
+}
+
+$('photo').addEventListener('click', e => {
+  if (pts.length >= 4) return;
+  const c = $('photo');
+  const r = c.getBoundingClientRect();
+  pts.push({ x: (e.clientX - r.left) * c.width / r.width, y: (e.clientY - r.top) * c.height / r.height });
+  drawCorners();
+});
+$('undo').addEventListener('click', () => { pts.pop(); drawCorners(); });
+$('reset').addEventListener('click', () => { pts = []; drawCorners(); });
+$('backToPhoto').addEventListener('click', () => show('s-photo'));
+$('backToCorners').addEventListener('click', () => { show('s-corners'); drawCorners(); });
+$('toCheck').addEventListener('click', () => { process(); show('s-check'); });
+
+/* ---------- image maths ---------- */
+
+// Solve A x = b by Gaussian elimination with partial pivoting.
+function solve(A, b) {
+  const n = b.length;
+  for (let i = 0; i < n; i++) {
+    let p = i;
+    for (let r = i + 1; r < n; r++) if (Math.abs(A[r][i]) > Math.abs(A[p][i])) p = r;
+    [A[i], A[p]] = [A[p], A[i]];
+    [b[i], b[p]] = [b[p], b[i]];
+    for (let r = i + 1; r < n; r++) {
+      const f = A[r][i] / A[i][i];
+      for (let c = i; c < n; c++) A[r][c] -= f * A[i][c];
+      b[r] -= f * b[i];
+    }
+  }
+  const x = new Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let s = b[i];
+    for (let c = i + 1; c < n; c++) s -= A[i][c] * x[c];
+    x[i] = s / A[i][i];
+  }
+  return x;
+}
+
+// Homography H (3x3, row-major, 9 values) that maps each from[i] onto to[i].
+function homography(from, to) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = from[i], [X, Y] = to[i];
+    A.push([x, y, 1, 0, 0, 0, -X * x, -X * y]); b.push(X);
+    A.push([0, 0, 0, x, y, 1, -Y * x, -Y * y]); b.push(Y);
+  }
+  return [...solve(A, b), 1];
+}
+
+function bilinear(data, w, h, x, y, out) {
+  x = Math.min(Math.max(x, 0), w - 1.001);
+  y = Math.min(Math.max(y, 0), h - 1.001);
+  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+  const i00 = (y0 * w + x0) * 4, i10 = i00 + 4, i01 = i00 + w * 4, i11 = i01 + 4;
+  for (let k = 0; k < 3; k++) {
+    out[k] = (data[i00 + k] * (1 - fx) + data[i10 + k] * fx) * (1 - fy)
+           + (data[i01 + k] * (1 - fx) + data[i11 + k] * fx) * fy;
+  }
+}
+
+// Min or max over a (2r+1) window, along rows or columns.
+function slidingExtreme(src, W, H, r, useMax, horizontal) {
+  const out = new Float32Array(W * H);
+  const outer = horizontal ? H : W, inner = horizontal ? W : H;
+  for (let a = 0; a < outer; a++) {
+    for (let b = 0; b < inner; b++) {
+      let best = useMax ? -Infinity : Infinity;
+      for (let d = -r; d <= r; d++) {
+        const bb = b + d;
+        if (bb < 0 || bb >= inner) continue;
+        const v = src[horizontal ? a * W + bb : bb * W + a];
+        if (useMax ? v > best : v < best) best = v;
+      }
+      out[horizontal ? a * W + b : b * W + a] = best;
+    }
+  }
+  return out;
+}
+
+// Black-hat filter: keeps thin dark lines, ignores thick dark areas (filled squares).
+function blackHat(gray, W, H) {
+  const r = 3; // 7 x 7 window, as in crossword_extract.py
+  const dil = slidingExtreme(slidingExtreme(gray, W, H, r, true, true), W, H, r, true, false);
+  const closed = slidingExtreme(slidingExtreme(dil, W, H, r, false, true), W, H, r, false, false);
+  const hat = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) hat[i] = closed[i] - gray[i];
+  return hat;
+}
+
+function percentile(gray, p) {
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < gray.length; i++) hist[Math.round(gray[i])]++;
+  const target = (p / 100) * gray.length;
+  let acc = 0;
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= target) return v; }
+  return 255;
+}
+
+// Same rule as crossword_extract.py: how many cells fit along an axis.
+function trimEnds(profile, frac = 0.025) {
+  const p = Float64Array.from(profile);
+  const k = Math.floor(p.length * frac);
+  for (let i = 0; i < k; i++) { p[i] = 0; p[p.length - 1 - i] = 0; }
+  return p;
+}
+
+function bestLineCount(profile, lo = 3, hi = 30) {
+  const n_px = profile.length;
+  let total = 0;
+  for (const v of profile) total += v;
+  if (total <= 0) return null;
+  let bestN = null, bestScore = -1;
+  for (let n = lo; n <= hi; n++) {
+    const band = Math.max(1.5, 0.1 * n_px / n);
+    const mask = new Uint8Array(n_px);
+    for (let k = 1; k < n; k++) {
+      const c = k * n_px / n;
+      for (let i = Math.max(0, Math.floor(c - band)); i <= Math.min(n_px - 1, Math.floor(c + band) + 1); i++) mask[i] = 1;
+    }
+    let inMask = 0, sum = 0, maskCount = 0;
+    for (let i = 0; i < n_px; i++) {
+      if (mask[i]) { sum += profile[i]; maskCount++; }
+    }
+    inMask = sum / total;
+    const score = inMask / (maskCount / n_px);
+    if (score > bestScore) { bestN = n; bestScore = score; }
+  }
+  return bestN;
+}
+
+/* ---------- step 3: straighten, detect, preview ---------- */
+
+function process() {
+  const [tl, tr, br, bl] = pts;
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const qw = (dist(tl, tr) + dist(bl, br)) / 2;
+  const qh = (dist(tl, bl) + dist(tr, br)) / 2;
+  const s = Math.max(1, FLAT_SIDE / Math.min(qw, qh));
+  const W = Math.round(qw * s), H = Math.round(qh * s);
+
+  // Output pixel -> photo pixel, so every output pixel gets a colour.
+  const Hm = homography(
+    [[0, 0], [W - 1, 0], [W - 1, H - 1], [0, H - 1]],
+    [[tl.x, tl.y], [tr.x, tr.y], [br.x, br.y], [bl.x, bl.y]]
+  );
+  const data = base.getContext('2d').getImageData(0, 0, base.width, base.height).data;
+  const color = new ImageData(W, H);
+  const gray = new Float32Array(W * H);
+  const rgb = [0, 0, 0];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const den = Hm[6] * x + Hm[7] * y + 1;
+      const sx = (Hm[0] * x + Hm[1] * y + Hm[2]) / den;
+      const sy = (Hm[3] * x + Hm[4] * y + Hm[5]) / den;
+      bilinear(data, base.width, base.height, sx, sy, rgb);
+      const i = y * W + x;
+      color.data[i * 4] = rgb[0];
+      color.data[i * 4 + 1] = rgb[1];
+      color.data[i * 4 + 2] = rgb[2];
+      color.data[i * 4 + 3] = 255;
+      gray[i] = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    }
+  }
+
+  const hat = blackHat(gray, W, H);
+  const colProfile = new Float64Array(W), rowProfile = new Float64Array(H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      colProfile[x] += hat[y * W + x];
+      rowProfile[y] += hat[y * W + x];
+    }
+  }
+  for (let x = 0; x < W; x++) colProfile[x] /= H;
+  for (let y = 0; y < H; y++) rowProfile[y] /= W;
+
+  state = {
+    W, H, color, gray,
+    autoCols: bestLineCount(trimEnds(colProfile)),
+    autoRows: bestLineCount(trimEnds(rowProfile)),
+  };
+  $('rowsIn').value = state.autoRows || '';
+  $('colsIn').value = state.autoCols || '';
+  applySizes();
+}
+
+// Classify cells for the chosen size and redraw the preview.
+function applySizes() {
+  const rows = parseInt($('rowsIn').value, 10) || state.autoRows;
+  const cols = parseInt($('colsIn').value, 10) || state.autoCols;
+  if (!rows || !cols) { $('checkHint').textContent = 'Could not work out the grid size. Type rows and columns.'; return; }
+  const { W, H, gray } = state;
+  const paper = percentile(gray, 90), ink = percentile(gray, 5);
+  const threshold = (paper + ink) / 2;
+  const black = [];
+  let nBlack = 0;
+  for (let r = 0; r < rows; r++) {
+    const row = [];
+    for (let c = 0; c < cols; c++) {
+      const y0 = Math.floor(r * H / rows), y1 = Math.floor((r + 1) * H / rows);
+      const x0 = Math.floor(c * W / cols), x1 = Math.floor((c + 1) * W / cols);
+      const my = Math.floor(0.25 * (y1 - y0)), mx = Math.floor(0.25 * (x1 - x0));
+      let sum = 0, n = 0;
+      for (let y = y0 + my; y < y1 - my; y++) {
+        for (let x = x0 + mx; x < x1 - mx; x++) { sum += gray[y * W + x]; n++; }
+      }
+      const isBlack = n > 0 && sum / n < threshold;
+      row.push(isBlack);
+      if (isBlack) nBlack++;
+    }
+    black.push(row);
+  }
+  state.rows = rows;
+  state.cols = cols;
+  state.black = black;
+
+  // Preview: straightened photo with black squares tinted red.
+  const pv = $('preview');
+  pv.width = W;
+  pv.height = H;
+  const ctx = pv.getContext('2d');
+  ctx.putImageData(state.color, 0, 0);
+  ctx.fillStyle = 'rgba(255, 40, 40, 0.5)';
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (black[r][c]) {
+        ctx.fillRect(c * W / cols, r * H / rows, W / cols, H / rows);
+      }
+    }
+  }
+  $('checkHint').textContent =
+    `Found ${rows} rows x ${cols} columns with ${nBlack} black squares (red). ` +
+    'If that looks wrong, change the numbers and tap Apply, or re-mark the corners. ' +
+    'You can also fix squares in the editor.';
+}
+
+$('apply').addEventListener('click', applySizes);
+
+/* ---------- step 4: editor ---------- */
+
+$('openEditor').addEventListener('click', () => {
+  const puzzle = {
+    rows: state.rows,
+    cols: state.cols,
+    grid: state.black.map(row => row.map(b => (b ? '#' : '.')).join('')),
+    words: [],
+  };
+  show('s-editor');
+  $('back').classList.remove('hidden');
+  loadPuzzle(puzzle);
+});
+
+$('back').addEventListener('click', () => show('s-check'));
+</script>
+</body>
+</html>
